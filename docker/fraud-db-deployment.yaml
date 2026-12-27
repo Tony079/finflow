@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fraud-db
+  template:
+    metadata:
+      labels:
+        app: fraud-db
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: fraud_db
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              value: postgres
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fraud-db
+spec:
+  selector:
+    app: fraud-db
+  ports:
+    - port: 5432
+      targetPort: 5432
