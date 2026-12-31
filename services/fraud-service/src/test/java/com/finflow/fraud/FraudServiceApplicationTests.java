@@ -1,10 +1,9 @@
 package com.finflow.fraud;
 
+import com.finflow.fraud.support.IntegrationTestSupport;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
 
-@SpringBootTest
-class FraudServiceApplicationTests {
+class FraudServiceApplicationTests extends IntegrationTestSupport {
 
     @Test
     void contextLoads() {

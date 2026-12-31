@@ -1,16 +1,22 @@
 package com.finflow.fraud;
 
-import org.springframework.amqp.rabbit.annotation.EnableRabbit;
+import com.finflow.fraud.messaging.DeadLetterReplayRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.ConfigurableApplicationContext;
 
 @SpringBootApplication
-@EnableRabbit
 public class FraudServiceApplication {
 
     public static void main(String[] args) {
 
-        SpringApplication.run(FraudServiceApplication.class, args);
+        ConfigurableApplicationContext context =
+                SpringApplication.run(FraudServiceApplication.class, args);
+
+        if (context.getEnvironment().matchesProfiles(
+                DeadLetterReplayRunner.PROFILE)) {
+            System.exit(SpringApplication.exit(context));
+        }
     }
 
 }

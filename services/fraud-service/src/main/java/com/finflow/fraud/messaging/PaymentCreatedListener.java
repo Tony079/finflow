@@ -1,55 +1,89 @@
 package com.finflow.fraud.messaging;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.finflow.fraud.config.RabbitMqConfig;
-import com.finflow.fraud.service.FraudDetectionService;
-import com.finflow.fraud.service.InboxService;
-import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import com.finflow.fraud.exception.InvalidEventException;
+import com.finflow.fraud.service.PaymentScreeningService;
+import jakarta.validation.Validator;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+import java.util.stream.Collectors;
 
 @Component
 public class PaymentCreatedListener {
 
     private final ObjectMapper objectMapper;
-    private final FraudDetectionService fraudDetectionService;
-    private final InboxService inboxService;
+    private final Validator validator;
+    private final PaymentScreeningService paymentScreeningService;
 
     public PaymentCreatedListener(
             ObjectMapper objectMapper,
-            FraudDetectionService fraudDetectionService,
-            InboxService inboxService) {
+            Validator validator,
+            PaymentScreeningService paymentScreeningService) {
 
         this.objectMapper = objectMapper;
-        this.fraudDetectionService = fraudDetectionService;
-        this.inboxService = inboxService;
+        this.validator = validator;
+        this.paymentScreeningService = paymentScreeningService;
     }
 
-    @RabbitListener(
-            queues = RabbitMqConfig.PAYMENT_CREATED_QUEUE
+    /** The offset is committed only after this method returns normally. */
+    @KafkaListener(
+            id = "fraud-payment-events",
+            idIsGroup = false,
+            topics = "${app.kafka.topics.payment-events}"
     )
-    public void consume(String payload) throws Exception {
+    public void consume(@Payload(required = false) byte[] payload) {
+        handle(payload);
+    }
 
-        PaymentCreatedEvent event =
-                objectMapper.readValue(
-                        payload,
-                        PaymentCreatedEvent.class
-                );
+    /** @return false if the event had already been screened */
+    boolean handle(byte[] payload) {
 
-        boolean newEvent = inboxService.createInboxEvent(
-                event.eventId(),
-                "PaymentCreated",
-                "Payment",
-                event.paymentId()
-        );
+        PaymentCreatedEvent event = parse(payload);
 
-        if (!newEvent) {
-            return;
+        validate(event);
+
+        return paymentScreeningService.screen(event);
+    }
+
+    private PaymentCreatedEvent parse(byte[] payload) {
+
+        PaymentCreatedEvent event;
+
+        try {
+            event = payload == null
+                    ? null
+                    : objectMapper.readValue(payload, PaymentCreatedEvent.class);
+        } catch (IOException exception) {
+            // No cause: Jackson messages quote the offending value.
+            throw new InvalidEventException(
+                    "Unreadable PaymentCreated event: "
+                            + exception.getClass().getSimpleName());
         }
 
-        inboxService.markProcessing(event.eventId());
+        if (event == null) {
+            throw new InvalidEventException("PaymentCreated event is empty");
+        }
 
-        fraudDetectionService.process(event);
+        return event;
+    }
 
-        inboxService.markCompleted(event.eventId());
+    private void validate(PaymentCreatedEvent event) {
+
+        var violations = validator.validate(event);
+
+        if (!violations.isEmpty()) {
+            // Field names and rules only: rejected values may be sensitive.
+            throw new InvalidEventException(
+                    violations.stream()
+                            .map(violation -> violation.getPropertyPath()
+                                    + " " + violation.getMessage())
+                            .sorted()
+                            .collect(Collectors.joining(
+                                    ", ", "Invalid PaymentCreated event: ", ""))
+            );
+        }
     }
 }

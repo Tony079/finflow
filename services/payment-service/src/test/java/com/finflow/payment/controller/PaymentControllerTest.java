@@ -8,18 +8,23 @@ import com.finflow.payment.exception.GlobalExceptionHandler;
 import com.finflow.payment.exception.PaymentNotFoundException;
 import com.finflow.payment.service.PaymentService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -116,6 +121,54 @@ class PaymentControllerTest {
                 .andExpect(jsonPath(
                         "$.validationErrors.currency"
                 ).exists());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "", "   ", " A ", "A  ", "IN", "INRR", " INR", "IN1", "123", "$$$", "₹₹₹"
+    })
+    void shouldRejectCurrencyThatIsNotThreeLetters(String currency)
+            throws Exception {
+
+        postPaymentWithCurrency(currency)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.validationErrors.currency")
+                        .value("Currency must be exactly 3 letters"));
+
+        verifyNoInteractions(paymentService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"INR", "usd", "Eur"})
+    void shouldAcceptThreeLetterCurrencyInAnyCase(String currency)
+            throws Exception {
+
+        postPaymentWithCurrency(currency)
+                .andExpect(status().isOk());
+
+        verify(paymentService).createPayment(
+                any(),
+                eq("payment-001"),
+                argThat(request -> request.currency().equals(currency))
+        );
+    }
+
+    private ResultActions postPaymentWithCurrency(String currency)
+            throws Exception {
+
+        return mockMvc.perform(
+                post("/api/v1/payments")
+                        .header("User-Id", UUID.randomUUID())
+                        .header("Idempotency-Key", "payment-001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new CreatePaymentRequest(
+                                        new BigDecimal("1000.00"),
+                                        currency,
+                                        "Loan repayment"
+                                )
+                        ))
+        );
     }
 
     @Test

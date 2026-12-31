@@ -1,0 +1,91 @@
+spring:
+  application:
+    name: notification-service
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5435/notification_db}
+    username: ${DB_USERNAME:notification}
+    # No default on purpose: the password must come from the environment.
+    password: ${DB_PASSWORD:}
+    hikari:
+      # Fail fast enough for the Kafka retry policy to take over.
+      connection-timeout: 5000
+      data-source-properties:
+        # Keep row values (user ids, messages) out of exception messages and logs.
+        logServerErrorDetail: false
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.xml
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: ${KAFKA_CONSUMER_GROUP:notification-service-group}
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      max-poll-records: 100
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # Raw bytes; Jackson conversion happens in KafkaConsumerConfig so that the
+      # untouched original message is available for the dead letter topic.
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      properties:
+        # Notice a topic created after this service started within 30 seconds.
+        metadata.max.age.ms: 30000
+    listener:
+      ack-mode: record
+      concurrency: ${KAFKA_CONSUMER_CONCURRENCY:3}
+      # On shutdown finish the current record, not the whole polled batch.
+      immediate-stop: true
+    # Used only to publish to the dead letter topic.
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 10000
+        request.timeout.ms: 10000
+        delivery.timeout.ms: 30000
+
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+
+app:
+  kafka:
+    topics:
+      payment-events: ${PAYMENT_EVENTS_TOPIC:payment-events}
+    dead-letter:
+      topic: ${PAYMENT_EVENTS_DLT_TOPIC:payment-events.notification-service.DLT}
+      partitions: 3
+      replicas: ${PAYMENT_EVENTS_DLT_REPLICAS:1}
+      retention: 14d
+    retry:
+      max-retries: ${KAFKA_RETRY_MAX_RETRIES:5}
+      initial-interval: ${KAFKA_RETRY_INITIAL_INTERVAL:1s}
+      multiplier: ${KAFKA_RETRY_MULTIPLIER:2.0}
+      max-interval: ${KAFKA_RETRY_MAX_INTERVAL:10s}
+
+server:
+  port: 8084
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+  metrics:
+    tags:
+      application: ${spring.application.name}

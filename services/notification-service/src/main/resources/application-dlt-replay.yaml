@@ -1,0 +1,8 @@
+# One-off job: replay the dead letter topic, then exit.
+spring:
+  main:
+    web-application-type: none
+  kafka:
+    listener:
+      # The normal consumer keeps running in the regular service instance.
+      auto-startup: false

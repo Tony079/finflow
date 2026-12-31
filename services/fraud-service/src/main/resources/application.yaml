@@ -19,31 +19,60 @@ spring:
   liquibase:
     change-log: classpath:db/changelog/db.changelog-master.xml
 
-  rabbitmq:
-    host: ${RABBITMQ_HOST:localhost}
-    port: ${RABBITMQ_PORT:5672}
-    username: ${RABBITMQ_USERNAME:guest}
-    password: ${RABBITMQ_PASSWORD:guest}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: ${KAFKA_CONSUMER_GROUP:fraud-service-group}
+      enable-auto-commit: false
+      # A new group also screens payments still on the topic; the inbox skips
+      # any that were already screened.
+      auto-offset-reset: earliest
+      max-poll-records: 100
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # Raw bytes, so the dead letter topic gets the untouched message.
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      properties:
+        metadata.max.age.ms: 30000
+    listener:
+      ack-mode: record
+      concurrency: ${KAFKA_CONSUMER_CONCURRENCY:3}
+      immediate-stop: true
+    # Used only to publish to the dead letter topic.
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 10000
+        request.timeout.ms: 10000
+        delivery.timeout.ms: 30000
 
-    publisher-confirm-type: correlated
-    publisher-returns: true
+app:
+  kafka:
+    topics:
+      payment-events: ${PAYMENT_EVENTS_TOPIC:payment-events}
+      dead-letter: ${PAYMENT_EVENTS_DLT_TOPIC:payment-events.fraud-service.DLT}
+    dead-letter-replicas: ${PAYMENT_EVENTS_DLT_REPLICAS:1}
+    retry:
+      max-retries: ${KAFKA_RETRY_MAX_RETRIES:5}
+      initial-interval: ${KAFKA_RETRY_INITIAL_INTERVAL:1s}
+      multiplier: ${KAFKA_RETRY_MULTIPLIER:2.0}
+      max-interval: ${KAFKA_RETRY_MAX_INTERVAL:10s}
 
-    template:
-      mandatory: true
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
 
-    management:
-      endpoints:
-        web:
-          exposure:
-            include: health
-      endpoint:
-        health:
-          probes:
-            enabled: true
 server:
   port: 8082
 
 logging:
   level:
-    org.springframework.amqp: DEBUG
     org.hibernate.SQL: DEBUG
