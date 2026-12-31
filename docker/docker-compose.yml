@@ -224,6 +224,9 @@ services:
       KAFKA_NUM_PARTITIONS: 3
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
 
+      # The image default is under /tmp, which is lost with the container
+      KAFKA_LOG_DIRS: /var/lib/kafka/data/logs
+
     volumes:
       - kafka-data:/var/lib/kafka/data
 
