@@ -1,6 +1,6 @@
 # FinFlow — Digital Payment Platform & Microservices Showcase
 
-FinFlow is an enterprise digital payments and financial operations platform engineered with Java Spring Boot microservices, Spring Cloud API Gateway, RabbitMQ event-driven messaging, PostgreSQL, Redis caching, and a modern React TypeScript frontend.
+FinFlow is an enterprise digital payments and financial operations platform engineered with Java Spring Boot microservices, Spring Cloud API Gateway, Kafka event-driven messaging, PostgreSQL, Redis caching, and a modern React TypeScript frontend.
 
 ---
 
@@ -14,7 +14,7 @@ API Gateway (Spring Cloud Gateway :8080)
        ├──► /api/v1/auth/**     ──► Auth Service (:8083)    ──► PostgreSQL (auth_db :5432)
        └──► /api/v1/payments/** ──► Payment Service (:8081) ──► PostgreSQL (payment_db :5433)
                                                             ──► Redis 7 (:6379)
-                                                            ──► RabbitMQ 4 (payment.events)
+                                                            ──► Kafka (payment-events)
                                                                       │
                                                                       ▼
                                                                 Fraud Service (:8082)
@@ -38,16 +38,22 @@ API Gateway (Spring Cloud Gateway :8080)
 3. **`services/payment-service` (Port 8081)**:
    - Idempotent payment creation (`POST /api/v1/payments`).
    - Payment retrieval with Redis caching (`GET /api/v1/payments/{paymentId}`).
-   - **Transactional Outbox Pattern**: atomically persists `OutboxEvent` with payment insert, published by scheduled `OutboxPublisher` to RabbitMQ.
+   - **Transactional Outbox Pattern**: atomically persists `OutboxEvent` with payment insert, published by scheduled `OutboxPublisher` to Kafka.
    - Database ownership: `payment_db` (PostgreSQL 17).
 
 4. **`services/fraud-service` (Port 8082)**:
-   - Event-driven AMQP consumer of `payment.created` queue.
+   - Kafka consumer of `payment-events` (group `fraud-service-group`), with retries and a dead letter topic.
    - **Inbox Pattern**: prevents duplicate processing of at-least-once deliveries.
    - Evaluates fraud risk scoring tiers (<$100k: `APPROVED`, $100k-$1M: `REVIEW`, >=$1M: `REJECTED`).
    - Database ownership: `fraud_db` (PostgreSQL 17).
 
-5. **`frontend/` (Port 5173)**:
+5. **`services/notification-service` (Port 8084)**:
+   - Kafka consumer of `payment-events` (group `notification-service-group`).
+   - Stores one notification per `PaymentCreated` event, with retries and a dead letter topic.
+   - Database ownership: `notification_db` (PostgreSQL 17, port 5435).
+   - Details: [docs/notification-service.md](docs/notification-service.md).
+
+6. **`frontend/` (Port 5173)**:
    - Production React 19 + TypeScript frontend built with Vite 8 and Tailwind CSS v4.
    - Validated payment submissions with Idempotency-Key lifecycle.
    - Transaction ledger with search, filtering, sorting, and UUID query tool.
@@ -57,7 +63,14 @@ API Gateway (Spring Cloud Gateway :8080)
 
 ## Quick Start
 
-### 1. Start Infrastructure (Databases, Redis, RabbitMQ)
+### 1. Start Infrastructure (Databases, Redis, Kafka)
+First copy `docker/.env.example` to `docker/.env` and set `NOTIFICATION_DB_PASSWORD`.
+The service images copy pre-built jars, so package the modules before starting everything.
+
+```bash
+mvn clean package -DskipTests
+```
+
 ```bash
 docker compose -f docker/docker-compose.yml up -d
 ```

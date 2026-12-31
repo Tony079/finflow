@@ -37,11 +37,11 @@ This document details the architectural decisions, API integration mechanics, an
                                                | Transactional Outbox
                                                v
                                       +-----------------------+
-                                      |   RabbitMQ Broker     |
-                                      |    (payment.events)   |
+                                      |     Apache Kafka      |
+                                      |    (payment-events)   |
                                       +-----------------------+
                                                   |
-                                                  | AMQP (payment.created)
+                                                  | Consumer group (fraud-service-group)
                                                   v
                                       +-----------------------+
                                       |     Fraud Service     |
@@ -90,8 +90,9 @@ Payment operations require guaranteed idempotency:
 In accordance with FinFlow's microservice reality:
 - `fraud-service` does not expose synchronous HTTP endpoints to the client.
 - `payment-service` writes an `OutboxEvent` (`type: PaymentCreated`) atomically in `payment_db`.
-- `OutboxPublisher` polls every 5 seconds and pushes the event to RabbitMQ exchange `payment.events`.
+- `OutboxPublisher` polls every 5 seconds and publishes the event to the Kafka topic `payment-events`.
 - `fraud-service` consumes via `PaymentCreatedListener`, records in `inbox_event` to prevent duplicate processing, scores the transaction, and stores the evaluation in `fraud_db`.
+- `notification-service` reads the same topic in its own consumer group and stores a notification in `notification_db`.
 - The frontend Payment Details view illustrates this background progression to technical reviewers.
 
 ---

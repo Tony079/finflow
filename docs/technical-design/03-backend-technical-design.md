@@ -173,17 +173,16 @@ The FinFlow backend is composed of four decoupled Maven modules built on **Java 
 - **File**: [services/payment-service/src/main/java/com/finflow/payment/messaging/OutboxPublisher.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/messaging/OutboxPublisher.java)
 - **Package**: `com.finflow.payment.messaging`
 - **Annotations**: `@Component`
-- **Dependencies**: `OutboxEventRepository outboxEventRepository`, `RabbitTemplate rabbitTemplate`
+- **Dependencies**: `OutboxEventRepository outboxEventRepository`, `KafkaTemplate<String, String> kafkaTemplate`, `String topic`
 - **Methods**:
   - `@Scheduled(fixedDelayString = "${outbox.publisher.fixed-delay:5000}") @Transactional public void publishPendingEvents()`:
-    - Lines 31-86.
+    - Lines 35-64.
     - Queries `outboxEventRepository.findTop100ByStatusOrderByCreatedAtAsc(OutboxStatus.PENDING)`.
     - Iterates over pending events:
-      - Attaches `CorrelationData` with event UUID.
-      - Dispatches via `rabbitTemplate.convertAndSend(RabbitMqConfig.PAYMENT_EXCHANGE, resolveRoutingKey(event), event.getPayload(), correlationData)`.
-      - Awaits publisher confirm ACK synchronously: `correlationData.getFuture().get(5, TimeUnit.SECONDS)`.
-      - If `confirm.isAck()`, marks event published: `event.markPublished(LocalDateTime.now())`.
-      - If rejected or timeout, logs error to `System.err`. At end of method, Spring commits transaction, updating all marked events in DB.
+      - Sends via `kafkaTemplate.send(topic, event.getAggregateId().toString(), event.getPayload())`, so the record key is the payment ID.
+      - Awaits the broker acknowledgement synchronously: `.get(10, TimeUnit.SECONDS)`.
+      - On success, marks event published: `event.markPublished(LocalDateTime.now())`.
+      - On failure or timeout, logs error to `System.err` and leaves the event `PENDING` for the next run. At end of method, Spring commits transaction, updating all marked events in DB.
 
 ### 4.4 Class: `RedisService`
 - **File**: [services/payment-service/src/main/java/com/finflow/payment/service/RedisService.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/service/RedisService.java)
@@ -201,18 +200,27 @@ The FinFlow backend is composed of four decoupled Maven modules built on **Java 
 - **File**: [services/fraud-service/src/main/java/com/finflow/fraud/messaging/PaymentCreatedListener.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/messaging/PaymentCreatedListener.java)
 - **Package**: `com.finflow.fraud.messaging`
 - **Annotations**: `@Component`
-- **Dependencies**: `ObjectMapper objectMapper`, `FraudDetectionService fraudDetectionService`, `InboxService inboxService`
+- **Dependencies**: `ObjectMapper objectMapper`, `Validator validator`, `PaymentScreeningService paymentScreeningService`
 - **Methods**:
-  - `@RabbitListener(queues = RabbitMqConfig.PAYMENT_CREATED_QUEUE) public void consume(String payload) throws Exception`:
-    - Lines 27-54.
-    - Deserializes JSON string to `PaymentCreatedEvent`.
+  - `@KafkaListener(topics = "${app.kafka.topics.payment-events}") public void consume(@Payload(required = false) byte[] payload)`:
+    - Lines 37-49 (`consume` delegates to `handle`, which the dead letter replay also uses).
+    - Deserializes the JSON bytes to `PaymentCreatedEvent` and validates it. Unreadable or invalid messages throw `InvalidEventException`, which goes to the dead letter topic without retries.
+    - Calls `paymentScreeningService.screen(event)`. The offset is committed only after `consume` returns.
+- **Error handling**: `KafkaConsumerConfig` retries other failures with exponential backoff, then publishes to `payment-events.fraud-service.DLT`.
+
+### 5.2 Class: `PaymentScreeningService`
+- **File**: [services/fraud-service/src/main/java/com/finflow/fraud/service/PaymentScreeningService.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/service/PaymentScreeningService.java)
+- **Annotations**: `@Service`
+- **Dependencies**: `InboxService inboxService`, `FraudDetectionService fraudDetectionService`
+- **Methods**:
+  - `@Transactional public boolean screen(PaymentCreatedEvent event)`: runs all four steps in one transaction, so a failed screening also rolls back the inbox row and can be retried.
     - Step 1: Calls `inboxService.createInboxEvent(event.eventId(), "PaymentCreated", "Payment", event.paymentId())`.
       - If returns `false` (duplicate event), skips processing immediately (`return;`).
     - Step 2: Calls `inboxService.markProcessing(event.eventId())`.
     - Step 3: Calls `fraudDetectionService.process(event)`.
     - Step 4: Calls `inboxService.markCompleted(event.eventId())`.
 
-### 5.2 Class: `InboxService`
+### 5.3 Class: `InboxService`
 - **File**: [services/fraud-service/src/main/java/com/finflow/fraud/service/InboxService.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/service/InboxService.java)
 - **Annotations**: `@Service`, `@RequiredArgsConstructor`
 - **Dependencies**: `InboxEventRepository inboxEventRepository`
@@ -222,10 +230,10 @@ The FinFlow backend is composed of four decoupled Maven modules built on **Java 
     - If affected rows == 0, prints `"Duplicate event ignored: " + eventId` and returns `false`.
     - Otherwise returns `true`.
   - `@Transactional public void markProcessing(UUID eventId)`: Finds inbox entity by `eventId` and updates status to `InboxStatus.PROCESSING`.
-  - `@Transactional public void markCompleted(UUID eventId)`: Updates status to `InboxStatus.PROCESSED` and sets `processedAt = LocalDateTime.now()`.
+  - `@Transactional public void markCompleted(UUID eventId)`: Updates status to `InboxStatus.COMPLETED` and sets `processedAt = LocalDateTime.now()`.
   - `@Transactional public void markFailed(UUID eventId)`: Updates status to `InboxStatus.FAILED`.
 
-### 5.3 Class: `FraudDetectionService`
+### 5.4 Class: `FraudDetectionService`
 - **File**: [services/fraud-service/src/main/java/com/finflow/fraud/service/FraudDetectionService.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/service/FraudDetectionService.java)
 - **Threshold Constants**:
   - `REVIEW_THRESHOLD = new BigDecimal("100000")` ($100k)

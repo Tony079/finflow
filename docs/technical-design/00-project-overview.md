@@ -22,15 +22,15 @@ The platform processes payment orders across sovereign microservices, each ownin
   └── JWT / Session Rotation      ├── Redis 7 Cache (:6379)
                                   └── Transactional Outbox
                                              │
-                                             │ (AMQP / RabbitMQ :5672)
-                                             ▼
-                                   [ RabbitMQ 4 Exchange ]
                                              │
                                              ▼
-                                  [ Fraud Service ] (Port 8082)
-                                    ├── Idempotent Inbox Event
-                                    ├── Rule-Based Risk Engine
-                                    └── PostgreSQL (fraud_db:5434)
+                              [ Kafka topic: payment-events ] (:9092)
+                                 │                        │
+                                 ▼                        ▼
+              [ Fraud Service ] (Port 8082)     [ Notification Service ] (Port 8084)
+                ├── Idempotent Inbox Event        ├── Idempotent Processed Events
+                ├── Rule-Based Risk Engine        └── PostgreSQL (notification_db:5435)
+                └── PostgreSQL (fraud_db:5434)
 ```
 
 ---
@@ -55,7 +55,7 @@ FinFlow supports four primary business capabilities:
   - Amount $\ge \$1,000,000$: Score 100, `REJECTED`
   - Amount $\ge \$100,000$: Score 60, `REVIEW`
   - Amount $<\$100,000$: Score 10, `APPROVED`
-- **Idempotent Inbox Ingestion**: Exactly-once processing semantics using PostgreSQL `ON CONFLICT (event_id) DO NOTHING` deduplication.
+- **Idempotent Inbox Ingestion**: At-least-once delivery with idempotent processing, using PostgreSQL `ON CONFLICT (event_id) DO NOTHING` deduplication.
 
 ### 2.4 User Interface & Architectural Observability
 - **Modern Fintech UI**: Responsive web application providing interactive payment simulation, instant status feedback, live metrics, currency filtering, and dynamic payment inspection.
@@ -70,8 +70,9 @@ FinFlow supports four primary business capabilities:
 | **Frontend** | React 19, TypeScript, Vite 8, Tailwind CSS v4 | `5173` | Browser `sessionStorage` (Token & client cache) | None | `frontend/` |
 | **API Gateway** | Spring Boot 3.5.16, Spring Cloud Gateway WebFlux | `8080` | None (Stateless routing & CORS proxy) | None | `services/api-gateway/` |
 | **Auth Service** | Spring Boot 3.5.16, Spring Security 6, JJWT 0.12.6 | `8083` | PostgreSQL 17 (`auth_db`, port `5432`) | None | `services/auth-service/` |
-| **Payment Service** | Spring Boot 3.5.16, Spring Data JPA, Redis, RabbitMQ | `8087` (local) / `8081` (docker) | PostgreSQL 17 (`payment_db`, port `5433`), Redis 7 (`6379`) | AMQP Publisher (Direct Exchange: `finflow.payment.exchange`) | `services/payment-service/` |
-| **Fraud Service** | Spring Boot 3.5.16, Spring AMQP, Spring Data JPA | `8082` | PostgreSQL 17 (`fraud_db`, port `5434`) | AMQP Consumer (Queue: `fraud.payment.created.queue`) | `services/fraud-service/` |
+| **Payment Service** | Spring Boot 3.5.16, Spring Data JPA, Redis, Spring Kafka | `8087` (local) / `8081` (docker) | PostgreSQL 17 (`payment_db`, port `5433`), Redis 7 (`6379`) | Kafka producer (topic: `payment-events`) | `services/payment-service/` |
+| **Fraud Service** | Spring Boot 3.5.16, Spring Kafka, Spring Data JPA | `8082` | PostgreSQL 17 (`fraud_db`, port `5434`) | Kafka consumer (group: `fraud-service-group`) | `services/fraud-service/` |
+| **Notification Service** | Spring Boot 3.5.16, Spring Kafka, Spring Data JPA | `8084` | PostgreSQL 17 (`notification_db`, port `5435`) | Kafka consumer (group: `notification-service-group`) | `services/notification-service/` |
 
 ---
 
@@ -91,14 +92,16 @@ flowchart TB
         AUTH["Auth Service\nhttp://localhost:8083"]
         PAY["Payment Service\nhttp://localhost:8087"]
         FRAUD["Fraud Service\nhttp://localhost:8082"]
+        NOTIF["Notification Service\nhttp://localhost:8084"]
     end
 
     subgraph Storage ["Persistence & Middleware Tier"]
         AUTH_DB[("PostgreSQL 17\nauth_db :5432")]
         PAY_DB[("PostgreSQL 17\npayment_db :5433")]
         FRAUD_DB[("PostgreSQL 17\nfraud_db :5434")]
+        NOTIF_DB[("PostgreSQL 17\nnotification_db :5435")]
         REDIS[("Redis 7\nCache :6379")]
-        RABBIT[("RabbitMQ 4\nMessage Broker :5672")]
+        KAFKA[("Apache Kafka 4.1\npayment-events :9092")]
     end
 
     UI -->|HTTP / REST (CORS)| GW
@@ -107,9 +110,11 @@ flowchart TB
     AUTH -->|JDBC / Liquibase| AUTH_DB
     PAY -->|JDBC / Liquibase| PAY_DB
     PAY -->|Spring Data Redis| REDIS
-    PAY -.->|Outbox Publisher (AMQP)| RABBIT
-    RABBIT -.->|PaymentCreatedListener| FRAUD
+    PAY -.->|OutboxPublisher| KAFKA
+    KAFKA -.->|PaymentCreatedListener| FRAUD
+    KAFKA -.->|PaymentEventConsumer| NOTIF
     FRAUD -->|JDBC / Liquibase| FRAUD_DB
+    NOTIF -->|JDBC / Liquibase| NOTIF_DB
 ```
 
 ---
@@ -133,14 +138,16 @@ flowchart TB
             AuthPod["auth-service Container\nPort 8083"]
             PaymentPod["payment-service Container\nPort 8087 (Host) / 8081 (Docker)"]
             FraudPod["fraud-service Container\nPort 8082"]
+            NotifPod["notification-service Container\nPort 8084"]
         end
 
         subgraph NetInfra ["Infrastructure Network"]
             AuthDB["finflow-auth-db (postgres:17)\nPort 5432:5432\nVolume: auth-db-data"]
             PaymentDB["finflow-payment-db (postgres:17)\nPort 5433:5432\nVolume: payment-db-data"]
             FraudDB["finflow-fraud-db (postgres:17)\nPort 5434:5432\nVolume: fraud-db-data"]
+            NotifDB["finflow-notification-db (postgres:17)\nPort 5435:5432\nVolume: notification-db-data"]
             RedisInst["finflow-redis (redis:7)\nPort 6379:6379"]
-            RabbitInst["finflow-rabbitmq (rabbitmq:4-management)\nPort 5672:5672 / 15672:15672"]
+            KafkaInst["finflow-kafka (apache/kafka:4.1.0)\nPort 9092:9092\nVolume: kafka-data"]
         end
     end
 
@@ -150,9 +157,11 @@ flowchart TB
     AuthPod --> AuthDB
     PaymentPod --> PaymentDB
     PaymentPod --> RedisInst
-    PaymentPod --> RabbitInst
-    RabbitInst --> FraudPod
+    PaymentPod --> KafkaInst
+    KafkaInst --> FraudPod
+    KafkaInst --> NotifPod
     FraudPod --> FraudDB
+    NotifPod --> NotifDB
 ```
 
 ---
@@ -167,9 +176,9 @@ flowchart TB
 - **Persistence**: Spring Data JPA / Hibernate 6, Liquibase Core (`org.liquibase:liquibase-core`).
 - **Database Driver**: PostgreSQL JDBC Driver (`org.postgresql:postgresql:42.7.x`).
 - **Distributed Caching**: Spring Data Redis (`spring-boot-starter-data-redis` in [payment-service/pom.xml](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/pom.xml#L69-L72)).
-- **Messaging**: Spring Boot Starter AMQP / RabbitMQ Client (`spring-boot-starter-amqp`).
+- **Messaging**: Spring for Apache Kafka (`org.springframework.kafka:spring-kafka`).
 - **Validation**: Jakarta Validation API & Hibernate Validator (`spring-boot-starter-validation`).
-- **Observability**: Spring Boot Starter Actuator (present in [fraud-service/pom.xml](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/pom.xml#L76-L79)).
+- **Observability**: Spring Boot Starter Actuator (present in [fraud-service/pom.xml](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/pom.xml) and [notification-service/pom.xml](file:///Users/tataji/Projects/FinFlow/FinFlow/services/notification-service/pom.xml)).
 - **Boilerplate Reduction**: Project Lombok (`org.projectlombok:lombok`).
 
 ### 6.2 Frontend Ecosystem
@@ -198,13 +207,14 @@ flowchart TB
 | **User Logout API** | **Not Implemented** | Missing in [AuthController.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/auth-service/src/main/java/com/finflow/auth/controller/AuthController.java) | Handled client-side only by clearing tokens from storage. |
 | **Payment Creation (`POST /api/v1/payments`)** | **Implemented** | [PaymentController.java:21-32](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/controller/PaymentController.java#L21-L32), [PaymentService.java:43-77](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/service/PaymentService.java#L43-L77) | Enforces idempotency key + user ID. |
 | **Transactional Outbox Persistence** | **Implemented** | [PaymentService.java:173-212](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/service/PaymentService.java#L173-L212), [002-create-outbox-event-table.xml](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/resources/db/changelog/002-create-outbox-event-table.xml) | Outbox event saved in same `@Transactional` boundary. |
-| **Scheduled Outbox Publisher** | **Implemented** | [OutboxPublisher.java:31-86](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/messaging/OutboxPublisher.java#L31-L86) | Polling every 5,000ms, sends to RabbitMQ with publisher confirms. |
+| **Scheduled Outbox Publisher** | **Implemented** | [OutboxPublisher.java:35-64](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/messaging/OutboxPublisher.java#L35-L64) | Polling every 5,000ms, sends to Kafka and waits for the broker acknowledgement. |
 | **Payment Details Retrieval (`GET /api/v1/payments/{id}`)** | **Implemented** | [PaymentController.java:34-43](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/controller/PaymentController.java#L34-L43), [PaymentService.java:125-171](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/service/PaymentService.java#L125-L171) | Redis read-through cache (10 min TTL). |
 | **List Payments API (`GET /api/v1/payments`)** | **Architectural Gap** | Missing in [PaymentController.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/controller/PaymentController.java) | The backend does not expose a list payments endpoint. Mitigated by frontend client store ([payment-store.ts](file:///Users/tataji/Projects/FinFlow/FinFlow/frontend/src/features/payments/storage/payment-store.ts)). |
-| **Fraud Screening AMQP Consumer** | **Implemented** | [PaymentCreatedListener.java:27-54](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/messaging/PaymentCreatedListener.java#L27-L54) | Consumes from `fraud.payment.created.queue`. |
+| **Fraud Screening Kafka Consumer** | **Implemented** | [PaymentCreatedListener.java:37-49](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/messaging/PaymentCreatedListener.java#L37-L49) | Consumes `payment-events` in group `fraud-service-group`, with retries and a dead letter topic. |
+| **Payment Notifications** | **Partially Implemented** | [notification-service.md](file:///Users/tataji/Projects/FinFlow/FinFlow/docs/notification-service.md) | Stores one notification per payment; no email, SMS or push delivery yet. |
 | **Idempotent Inbox Event Insertion** | **Implemented** | [InboxService.java:19-45](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/service/InboxService.java#L19-L45), [InboxEventRepository.java:19-47](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/repository/InboxEventRepository.java#L19-L47) | Native SQL `ON CONFLICT (event_id) DO NOTHING`. |
 | **Fraud Evaluation Engine** | **Implemented** | [FraudDetectionService.java:29-90](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/service/FraudDetectionService.java#L29-L90) | Evaluates $100k and $1M thresholds, saves `FraudResult`. |
-| **Fraud REST APIs** | **Not Implemented** | None in `services/fraud-service/` | Fraud service has zero REST controllers; purely event-driven AMQP worker. |
+| **Fraud REST APIs** | **Not Implemented** | None in `services/fraud-service/` | Fraud service has zero REST controllers; purely event-driven Kafka consumer. |
 | **Gateway Token Validation Filter** | **Architectural Gap** | [application.yaml:24-34](file:///Users/tataji/Projects/FinFlow/FinFlow/services/api-gateway/src/main/resources/application.yaml#L24-L34) | Gateway is a plain reverse proxy; does not decode JWT or authenticate callers. |
 | **Downstream Payment Token Validation** | **Architectural Gap** | [PaymentController.java:23](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/controller/PaymentController.java#L23) | `PaymentController` blindly trusts `@RequestHeader("User-Id")` without verifying the JWT. |
 | **Frontend Dashboard & Simulator** | **Implemented** | [DashboardPage.tsx](file:///Users/tataji/Projects/FinFlow/FinFlow/frontend/src/features/dashboard/pages/DashboardPage.tsx), [CreatePaymentPage.tsx](file:///Users/tataji/Projects/FinFlow/FinFlow/frontend/src/features/payments/pages/CreatePaymentPage.tsx) | Production-ready React 19 UI with simulated payments, idempotency generation, and architecture viewer. |

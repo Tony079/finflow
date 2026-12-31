@@ -48,3 +48,7 @@ build/
 Thumbs.db
 
 .idea/
+
+
+# Local Docker Compose secrets
+docker/.env

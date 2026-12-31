@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import {
+  Bell,
   Server,
   Database,
   Radio,
@@ -94,7 +95,7 @@ export const ArchitecturePage: React.FC = () => {
                     <span className="w-2.5 h-2.5 rounded-full bg-indigo-600" /> Synchronous REST
                   </span>
                   <span className="flex items-center gap-1.5 text-amber-700">
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Asynchronous RabbitMQ
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Asynchronous Kafka
                   </span>
                 </div>
               </div>
@@ -204,34 +205,51 @@ export const ArchitecturePage: React.FC = () => {
                         <Radio className="w-5 h-5" />
                       </div>
                       <div>
-                        <h4 className="font-bold text-sm">RabbitMQ Message Broker (:5672)</h4>
+                        <h4 className="font-bold text-sm">Apache Kafka (:9092)</h4>
                         <p className="text-xs text-amber-800">
-                          Exchange: <code className="font-mono font-semibold">payment.events</code> &bull; Routing Key: <code className="font-mono font-semibold">payment.created</code>
+                          Topic: <code className="font-mono font-semibold">payment-events</code> (3 partitions) &bull; Key: <code className="font-mono font-semibold">paymentId</code>
                         </p>
                       </div>
                     </div>
                     <div className="text-right text-xs text-amber-900 font-mono shrink-0">
-                      Polled by OutboxPublisher (every 5s)
+                      Fed by OutboxPublisher (every 5s)
                     </div>
                   </div>
                 </div>
 
-                {/* Consumer Layer: Fraud Service */}
-                <div className="max-w-md mx-auto">
+                {/* Consumer Layer: Fraud and Notification Services */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-4xl mx-auto">
                   <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-sm text-slate-900 flex items-center gap-2">
                         <Cpu className="w-4 h-4 text-rose-600" />
                         Fraud Service (:8082)
                       </span>
-                      <Badge variant="warning">Event-Driven AMQP</Badge>
+                      <Badge variant="warning">Kafka Consumer</Badge>
                     </div>
                     <p className="text-xs text-slate-600">
-                      RabbitMQ listener consumes <code className="font-mono">payment.created</code> events &bull; Uses <strong>Inbox Pattern</strong> to ensure exactly-once processing &bull; Evaluates rule thresholds.
+                      Consumes <code className="font-mono">payment-events</code> in its own group &bull; Uses <strong>Inbox Pattern</strong> to skip duplicate deliveries &bull; Evaluates rule thresholds.
                     </p>
                     <div className="pt-2 border-t border-slate-100 flex items-center gap-2 text-xs text-slate-500">
                       <Database className="w-3.5 h-3.5 text-slate-400" />
                       <span>Owns: <strong className="text-slate-700 font-mono">fraud_db</strong> (:5434) with <code className="font-mono">inbox_event</code> &amp; <code className="font-mono">fraud_result</code></span>
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                        <Bell className="w-4 h-4 text-indigo-600" />
+                        Notification Service (:8084)
+                      </span>
+                      <Badge variant="warning">Kafka Consumer</Badge>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      Consumes <code className="font-mono">payment-events</code> in its own group &bull; Stores one notification per payment &bull; No email, SMS or push delivery yet.
+                    </p>
+                    <div className="pt-2 border-t border-slate-100 flex items-center gap-2 text-xs text-slate-500">
+                      <Database className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Owns: <strong className="text-slate-700 font-mono">notification_db</strong> (:5435) with <code className="font-mono">processed_events</code> &amp; <code className="font-mono">notifications</code></span>
                     </div>
                   </div>
                 </div>
@@ -248,7 +266,7 @@ export const ArchitecturePage: React.FC = () => {
             <CardHeader>
               <CardTitle>Dual-Write Problem & Transactional Outbox Pattern</CardTitle>
               <CardDescription>
-                How FinFlow prevents inconsistent state between PostgreSQL and RabbitMQ
+                How FinFlow prevents inconsistent state between PostgreSQL and Kafka
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
@@ -264,10 +282,10 @@ export const ArchitecturePage: React.FC = () => {
                   </p>
                   <ol className="list-decimal list-inside space-y-1 text-rose-800">
                     <li>Save the payment record to PostgreSQL <code className="font-mono">payment_db</code>.</li>
-                    <li>Publish a notification to RabbitMQ for the fraud service.</li>
+                    <li>Publish an event to Kafka for the downstream services.</li>
                   </ol>
                   <p className="text-rose-800 leading-relaxed">
-                    If you write to the database and then call <code className="font-mono">rabbitTemplate.convertAndSend()</code>, the RabbitMQ call can fail or timeout due to a network glitch. The database transaction committed, but the event was lost forever! Conversely, if you publish to RabbitMQ first, the database commit could fail, causing the fraud service to evaluate a payment that doesn't exist.
+                    If you write to the database and then call <code className="font-mono">kafkaTemplate.send()</code>, the Kafka call can fail or timeout due to a network glitch. The database transaction committed, but the event was lost forever! Conversely, if you publish to Kafka first, the database commit could fail, causing the fraud service to evaluate a payment that doesn't exist.
                   </p>
                 </div>
 
@@ -285,7 +303,7 @@ export const ArchitecturePage: React.FC = () => {
                     <li>Saves the <code className="font-mono">Payment</code> entity (status: <code className="font-mono">PENDING</code>).</li>
                     <li>Saves an <code className="font-mono">OutboxEvent</code> row into the same PostgreSQL database transaction.</li>
                     <li>The local database transaction commits ACID guarantees.</li>
-                    <li>A background poller (<code className="font-mono">OutboxPublisher.java</code>) polls pending events every 5s and publishes them to RabbitMQ.</li>
+                    <li>A background poller (<code className="font-mono">OutboxPublisher.java</code>) polls pending events every 5s and publishes them to Kafka.</li>
                   </ol>
                 </div>
               </div>
@@ -300,12 +318,12 @@ export const ArchitecturePage: React.FC = () => {
                   <Badge variant="info">fraud-service/service/InboxService.java</Badge>
                 </div>
                 <p className="text-slate-400 leading-relaxed">
-                  RabbitMQ guarantees at-least-once delivery, meaning network retries could deliver duplicate messages. To guarantee idempotent processing, <strong className="text-slate-200">PaymentCreatedListener</strong> passes each event to <strong className="text-slate-200">InboxService.createInboxEvent()</strong>:
+                  Offsets are committed only after processing, so delivery is at-least-once and a restart can deliver the same event again. To guarantee idempotent processing, <strong className="text-slate-200">PaymentScreeningService</strong> runs these steps in one transaction, starting with <strong className="text-slate-200">InboxService.createInboxEvent()</strong>:
                 </p>
                 <div className="p-3 rounded-lg bg-slate-950 font-mono text-[11px] text-emerald-400 space-y-1">
-                  <div>1. Checks `inbox_event` table for existing `event_id`</div>
-                  <div>2. If already exists &rarr; return false (skips duplicate execution)</div>
-                  <div>3. If new &rarr; insert with status PENDING, mark PROCESSING, evaluate fraud, mark COMPLETED</div>
+                  <div>1. INSERT into `inbox_event` ON CONFLICT (event_id) DO NOTHING</div>
+                  <div>2. If no row was inserted &rarr; return false (skips duplicate execution)</div>
+                  <div>3. If new &rarr; status RECEIVED, mark PROCESSING, evaluate fraud, mark COMPLETED</div>
                 </div>
               </div>
             </CardContent>
@@ -332,7 +350,7 @@ export const ArchitecturePage: React.FC = () => {
                     <span>Docker Compose</span>
                   </div>
                   <p className="text-slate-500 text-[11px]">
-                    Coordinates 6 containers: RabbitMQ 4, Redis 7, and 3 PostgreSQL 17 databases (<code className="font-mono">auth_db</code>, <code className="font-mono">payment_db</code>, <code className="font-mono">fraud_db</code>).
+                    Coordinates 9 containers: Kafka, Redis 7, 4 PostgreSQL 17 databases (<code className="font-mono">auth_db</code>, <code className="font-mono">payment_db</code>, <code className="font-mono">fraud_db</code>, <code className="font-mono">notification_db</code>), and the Payment, Fraud and Notification services.
                   </p>
                   <div className="pt-2 border-t border-slate-100 font-mono text-[10px] text-slate-600">
                     docker/docker-compose.yml
@@ -346,7 +364,7 @@ export const ArchitecturePage: React.FC = () => {
                     <span>Kubernetes Manifests</span>
                   </div>
                   <p className="text-slate-500 text-[11px]">
-                    Production-ready pod and deployment manifests for PostgreSQL, RabbitMQ, Payment Service, and Fraud Service with environment secrets.
+                    Development manifests for PostgreSQL, Redis, Kafka, Payment Service, and Fraud Service.
                   </p>
                   <div className="pt-2 border-t border-slate-100 font-mono text-[10px] text-slate-600">
                     docker/payment-service-deployment.yaml
@@ -374,7 +392,7 @@ export const ArchitecturePage: React.FC = () => {
                 <div className="space-y-1">
                   <strong className="text-slate-800">Architectural Decision Record (ADR-001):</strong>
                   <p className="text-slate-600 leading-relaxed">
-                    <em>"Each microservice owns its own database."</em> Auth Service owns <code className="font-mono text-[11px]">auth_db</code>, Payment Service owns <code className="font-mono text-[11px]">payment_db</code>, and Fraud Service owns <code className="font-mono text-[11px]">fraud_db</code>. No cross-service database querying is permitted; cross-service communication occurs strictly via REST through the API Gateway or asynchronous AMQP via RabbitMQ.
+                    <em>"Each microservice owns its own database."</em> Auth Service owns <code className="font-mono text-[11px]">auth_db</code>, Payment Service owns <code className="font-mono text-[11px]">payment_db</code>, Fraud Service owns <code className="font-mono text-[11px]">fraud_db</code>, and Notification Service owns <code className="font-mono text-[11px]">notification_db</code>. No cross-service database querying is permitted; cross-service communication occurs strictly via REST through the API Gateway or asynchronously through Kafka.
                   </p>
                 </div>
               </div>
@@ -417,10 +435,10 @@ export const ArchitecturePage: React.FC = () => {
               {/* Question 3 */}
               <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-2 text-xs">
                 <h4 className="font-bold text-slate-900 text-sm">
-                  3. Why use RabbitMQ instead of synchronous REST for fraud evaluation?
+                  3. Why use Kafka instead of synchronous REST for fraud evaluation?
                 </h4>
                 <p className="text-slate-600 leading-relaxed">
-                  <strong>Answer:</strong> Synchronous REST couples payment latency and availability to the fraud service. If the fraud service experiences high load or downtime, synchronous payment creation would either fail or block the customer for seconds. By using RabbitMQ with the Transactional Outbox pattern, payment creation returns immediately in milliseconds, while fraud scoring processes asynchronously without blocking payment ingestion.
+                  <strong>Answer:</strong> Synchronous REST couples payment latency and availability to the fraud service. If the fraud service experiences high load or downtime, synchronous payment creation would either fail or block the customer for seconds. By using Kafka with the Transactional Outbox pattern, payment creation returns immediately in milliseconds, while fraud scoring processes asynchronously without blocking payment ingestion.
                 </p>
               </div>
 

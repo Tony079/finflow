@@ -2,6 +2,7 @@ package com.finflow.payment.dto.request;
 
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
@@ -16,10 +17,9 @@ public record CreatePaymentRequest(
         BigDecimal amount,
 
         @NotNull(message = "Currency is required")
-        @Size(
-                min = 3,
-                max = 3,
-                message = "Currency must contain exactly 3 characters"
+        @Pattern(
+                regexp = "[A-Za-z]{3}",
+                message = "Currency must be exactly 3 letters"
         )
         String currency,
 

@@ -28,7 +28,7 @@ import type { PaymentResponse } from '../../../types/api'
 
 // Exact backend validation rules matching CreatePaymentRequest.java:
 // amount: @NotNull, @DecimalMin("0.01")
-// currency: @NotNull, @Size(min=3, max=3)
+// currency: @NotNull, @Pattern("[A-Za-z]{3}")
 // description: @Size(max=255)
 const createPaymentSchema = z.object({
   amount: z
@@ -38,7 +38,7 @@ const createPaymentSchema = z.object({
   currency: z
     .string()
     .min(1, 'Currency is required')
-    .length(3, 'Currency must contain exactly 3 characters')
+    .regex(/^[A-Za-z]{3}$/, 'Currency must be exactly 3 letters')
     .toUpperCase(),
   description: z
     .string()
@@ -240,6 +240,7 @@ export const CreatePaymentPage: React.FC = () => {
                       <option value="GBP">GBP (£)</option>
                       <option value="CAD">CAD ($)</option>
                       <option value="JPY">JPY (¥)</option>
+                      <option value="INR">INR (₹)</option>
                     </select>
                     {(errors.currency || validationErrors?.currency) && (
                       <p className="text-xs text-rose-600 font-medium mt-1">

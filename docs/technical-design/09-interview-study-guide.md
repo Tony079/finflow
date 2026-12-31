@@ -45,7 +45,7 @@ In FinFlow:
 > *"How do you guarantee exactly-once payment creation when the client retries over an unreliable network, and how do you prevent the dual-write problem between database persistence and event publishing?"*
 
 ### Concise Interview Answer
-> "We solve payment retries using client-generated idempotency keys backed by a compound database unique constraint `(user_id, idempotency_key)`. When a duplicate request arrives, the service detects the existing record and replays the original response without executing new business logic. To prevent dual-writes between our payment ledger and the message broker, we use the Transactional Outbox Pattern: the payment record and an outbox event are persisted atomically within the exact same database transaction. A separate scheduled poller relays outbox events to RabbitMQ with publisher confirms."
+> "We solve payment retries using client-generated idempotency keys backed by a compound database unique constraint `(user_id, idempotency_key)`. When a duplicate request arrives, the service detects the existing record and replays the original response without executing new business logic. To prevent dual-writes between our payment ledger and the message broker, we use the Transactional Outbox Pattern: the payment record and an outbox event are persisted atomically within the exact same database transaction. A separate scheduled poller relays outbox events to Kafka and marks each one published only after the broker acknowledges it."
 
 ### Detailed Technical Explanation
 In financial systems, network timeouts often leave clients uncertain whether a payment was processed. Naive retries risk double-charging the customer.
@@ -56,14 +56,14 @@ In financial systems, network timeouts often leave clients uncertain whether a p
    - If absent, it attempts to persist the new `Payment`.
    - **Race Condition Guard**: If two concurrent requests arrive simultaneously and both pass the initial check, PostgreSQL's unique constraint `uk_payment_user_idempotency_key` rejects the second write. `PaymentService` catches `DataIntegrityViolationException` and queries the winning record ([PaymentService.java:66-76](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/service/PaymentService.java#L66-L76)).
 2. **Preventing Dual-Writes**:
-   - If a service writes to PostgreSQL and then immediately calls `rabbitTemplate.convertAndSend()`, a network crash or application termination between the database commit and the broker call results in a lost message.
+   - If a service writes to PostgreSQL and then immediately calls `kafkaTemplate.send()`, a network crash or application termination between the database commit and the broker call results in a lost message.
    - Conversely, sending the message first risks notifying downstream systems of a payment that fails to commit to the database.
    - **FinFlow's Solution**: `PaymentService.createNewPayment` saves the `Payment` and an `OutboxEvent` in the same `@Transactional` method ([PaymentService.java:101-203](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/service/PaymentService.java#L101-L203)).
 
 ### FinFlow Code References
 - [001-create-payment-table.xml:53-56](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/resources/db/changelog/001-create-payment-table.xml#L53-L56): `uk_payment_user_idempotency_key` constraint.
 - [PaymentService.java:43-77](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/service/PaymentService.java#L43-L77): Idempotency check, creation, and `DataIntegrityViolationException` catch.
-- [OutboxPublisher.java:31-86](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/messaging/OutboxPublisher.java#L31-L86): Outbox polling and RabbitMQ publisher confirm handling.
+- [OutboxPublisher.java:35-64](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/messaging/OutboxPublisher.java#L35-L64): Outbox polling and Kafka acknowledgement handling.
 
 ### Practical Scenario
 > *Scenario: A mobile client submits a payment for $500. The cellular connection drops right after the server commits the transaction. The client app times out and resubmits.*
@@ -79,33 +79,33 @@ In financial systems, network timeouts often leave clients uncertain whether a p
 ## 5. Topic 3: The Idempotent Consumer (Inbox Pattern)
 
 ### Interview Question
-> *"In an event-driven architecture with RabbitMQ, message duplication is inevitable due to network acknowledgments. How do you guarantee idempotency on the consumer side?"*
+> *"In an event-driven architecture with Kafka, consumers can receive the same message more than once. How do you guarantee idempotency on the consumer side?"*
 
 ### Concise Interview Answer
-> "We implement the Idempotent Inbox Pattern in `fraud-service`. When a `PaymentCreated` message arrives, the listener executes a native atomic insert: `INSERT INTO inbox_event (...) ON CONFLICT (event_id) DO NOTHING`. If the row count affected is zero, we recognize the message as an in-flight duplicate, skip fraud processing immediately, and acknowledge the message to remove it from the broker."
+> "We implement the Idempotent Inbox Pattern in `fraud-service`. When a `PaymentCreated` message arrives, the listener executes a native atomic insert: `INSERT INTO inbox_event (...) ON CONFLICT (event_id) DO NOTHING`. If the row count affected is zero, we recognize the message as an in-flight duplicate, skip fraud processing, and let the consumer commit its offset. The inbox row and the fraud result share one transaction, so a failed screening leaves nothing behind and can be retried."
 
 ### Detailed Technical Explanation
-RabbitMQ guarantees **at-least-once** delivery. If a consumer processes a message successfully and commits its database work, but a network disconnect prevents the TCP ACK from reaching RabbitMQ before the socket closes, RabbitMQ redelivers the message to another worker.
+Because FinFlow commits the Kafka offset only after processing, delivery is **at least once**. If a consumer commits its database work but crashes before committing the offset, Kafka delivers the record again to whichever consumer takes over the partition.
 
 In FinFlow:
-1. `PaymentCreatedListener.consume(payload)` receives the JSON string.
-2. It extracts `event.eventId()`.
-3. It calls `inboxService.createInboxEvent()` which executes:
+1. `PaymentCreatedListener.consume(payload)` receives the JSON bytes, parses them and validates the event.
+2. It calls `paymentScreeningService.screen(event)`, which opens the transaction.
+3. That calls `inboxService.createInboxEvent()`, which executes:
    ```sql
    INSERT INTO inbox_event (id, event_id, event_type, aggregate_type, aggregate_id, status, received_at)
    VALUES (:id, :eventId, :eventType, :aggregateType, :aggregateId, 'RECEIVED', CURRENT_TIMESTAMP)
    ON CONFLICT (event_id) DO NOTHING
    ```
 4. If the record already exists, PostgreSQL triggers the `ON CONFLICT` clause and returns `0` affected rows.
-5. `InboxService` returns `false` ([InboxService.java:41](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/service/InboxService.java#L41)), allowing the listener to exit cleanly without re-executing fraud detection.
+5. `InboxService` returns `false` ([InboxService.java:41](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/service/InboxService.java#L41)), allowing `screen` to exit cleanly without re-executing fraud detection.
 
 ### FinFlow Code References
 - [InboxEventRepository.java:19-47](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/repository/InboxEventRepository.java#L19-L47): Native query `ON CONFLICT (event_id) DO NOTHING`.
-- [PaymentCreatedListener.java:38-47](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/messaging/PaymentCreatedListener.java#L38-L47): Short-circuit on duplicate detection.
+- [PaymentScreeningService.java:29-49](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/service/PaymentScreeningService.java#L29-L49): One transaction, and short-circuit on duplicate detection.
 - [001-create-inbox-event-table.xml:43-47](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/resources/db/changelog/001-create-inbox-event-table.xml#L43-L47): `UK_INBOX_EVENT_EVENT_ID` unique constraint.
 
 ### Practical Scenario
-> *Scenario: A network spike causes RabbitMQ to redeliver a payment event that was processed 2 minutes ago.*
+> *Scenario: A consumer restarts before committing its offset, so Kafka redelivers a payment event that was already processed.*
 - **Outcome**: The consumer attempts to insert the event ID, PostgreSQL returns 0 rows updated, and the listener logs `"Duplicate event ignored: <uuid>"` without generating duplicate fraud alerts.
 
 ### Follow-up Questions & Trade-offs

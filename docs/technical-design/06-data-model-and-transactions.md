@@ -180,5 +180,5 @@ erDiagram
 |---|---|---|---|---|
 | **Payment** | `POST /api/v1/payments` via `PaymentService.createPayment` | `@Transactional` in `PaymentService.createPayment` | `PENDING` | `payment_db` (`payment` table) |
 | **OutboxEvent** | Atomic with Payment creation in `PaymentService.createNewPayment` | Same `@Transactional` boundary as Payment | `PENDING` $\to$ `PUBLISHED` (updated by `OutboxPublisher`) | `payment_db` (`outbox_event` table) |
-| **InboxEvent** | `PaymentCreatedListener.consume` via AMQP message | `@Transactional` in `InboxService.createInboxEvent` | `RECEIVED` $\to$ `PROCESSING` $\to$ `PROCESSED` (or `FAILED`) | `fraud_db` (`inbox_event` table) |
+| **InboxEvent** | `PaymentCreatedListener.consume` via Kafka record | `@Transactional` in `PaymentScreeningService.screen`, shared with `FraudResult` | `RECEIVED` $\to$ `PROCESSING` $\to$ `COMPLETED` | `fraud_db` (`inbox_event` table) |
 | **FraudResult** | `FraudDetectionService.process` during listener consumption | `@Transactional` in `FraudDetectionService.process` | Immutable audit record created once | `fraud_db` (`fraud_result` table) |

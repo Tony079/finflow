@@ -57,7 +57,7 @@ export interface PaymentResponse {
 }
 
 // ---------------------- Fraud Service Types ----------------------
-// Note: Fraud service processes asynchronously via RabbitMQ and persists to fraud_db.
+// Note: Fraud service processes asynchronously via Kafka and persists to fraud_db.
 // No REST endpoint is exposed by fraud-service in the current architecture.
 export type FraudDecision = 'APPROVED' | 'REVIEW' | 'REJECTED'
 

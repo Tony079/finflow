@@ -251,7 +251,7 @@ export const PaymentDetailPage: React.FC = () => {
         </CardContent>
       </Card>
 
-      {/* Asynchronous RabbitMQ Fraud Processing Architecture Card */}
+      {/* Asynchronous Kafka Fraud Processing Architecture Card */}
       <Card className="border-indigo-100 shadow-md">
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -262,11 +262,11 @@ export const PaymentDetailPage: React.FC = () => {
               <div>
                 <CardTitle>Asynchronous Fraud Assessment Lifecycle</CardTitle>
                 <CardDescription>
-                  Event-Driven processing via RabbitMQ & Transactional Outbox
+                  Event-Driven processing via Kafka & Transactional Outbox
                 </CardDescription>
               </div>
             </div>
-            <Badge variant="info">RabbitMQ 4</Badge>
+            <Badge variant="info">Apache Kafka</Badge>
           </div>
         </CardHeader>
 
@@ -296,11 +296,11 @@ export const PaymentDetailPage: React.FC = () => {
               {/* Step 2 */}
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-800">2. RabbitMQ Publish</span>
+                  <span className="font-semibold text-slate-800">2. Kafka Publish</span>
                   <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                 </div>
                 <p className="text-slate-500 text-[11px]">
-                  Scheduled poller (<code className="font-mono">OutboxPublisher</code>) sends event to exchange <code className="font-mono">payment.events</code> every 5s.
+                  Scheduled poller (<code className="font-mono">OutboxPublisher</code>) sends event to topic <code className="font-mono">payment-events</code> every 5s.
                 </p>
               </div>
 
@@ -311,7 +311,7 @@ export const PaymentDetailPage: React.FC = () => {
                   <Clock className="w-4 h-4 text-amber-500" />
                 </div>
                 <p className="text-slate-500 text-[11px]">
-                  <code className="font-mono">fraud-service</code> consumes from queue, idempotently deduplicates in <code className="font-mono">inbox_event</code>, and evaluates risk.
+                  <code className="font-mono">fraud-service</code> consumes from the topic, idempotently deduplicates in <code className="font-mono">inbox_event</code>, and evaluates risk.
                 </p>
               </div>
             </div>

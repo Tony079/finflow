@@ -1,23 +1,5 @@
 services:
 
-  rabbitmq:
-    image: rabbitmq:4-management
-    container_name: finflow-rabbitmq
-
-    ports:
-      - "5672:5672"
-      - "15672:15672"
-
-    environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
-
-    healthcheck:
-      test: [ "CMD", "rabbitmq-diagnostics", "-q", "ping" ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
   auth-db:
     image: postgres:17
     container_name: finflow-auth-db
@@ -81,6 +63,29 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  notification-db:
+    image: postgres:17
+    container_name: finflow-notification-db
+
+    environment:
+      POSTGRES_DB: notification_db
+      POSTGRES_USER: ${NOTIFICATION_DB_USERNAME:-notification}
+      # Set in docker/.env (see docker/.env.example)
+      POSTGRES_PASSWORD: ${NOTIFICATION_DB_PASSWORD}
+
+    ports:
+      - "5435:5432"
+
+    volumes:
+      - notification-db-data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   redis:
     image: redis:7
     container_name: finflow-redis
@@ -111,10 +116,6 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
 
-      RABBITMQ_HOST: rabbitmq
-      RABBITMQ_PORT: 5672
-      RABBITMQ_USERNAME: guest
-      RABBITMQ_PASSWORD: guest
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
 
     depends_on:
@@ -122,10 +123,73 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      rabbitmq:
+      kafka:
+        condition: service_healthy
+
+  fraud-service:
+    build:
+      context: ../services/fraud-service
+      dockerfile: Dockerfile
+    container_name: finflow-fraud-service
+    restart: unless-stopped
+    stop_grace_period: 40s
+
+    ports:
+      - "8082:8082"
+
+    environment:
+      DB_URL: jdbc:postgresql://fraud-db:5432/fraud_db
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+
+    depends_on:
+      fraud-db:
         condition: service_healthy
       kafka:
         condition: service_healthy
+
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://localhost:8082/actuator/health/readiness" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  notification-service:
+    build:
+      context: ../services/notification-service
+      dockerfile: Dockerfile
+    container_name: finflow-notification-service
+    restart: unless-stopped
+    # Longer than the application's own 30s graceful shutdown.
+    stop_grace_period: 40s
+
+    ports:
+      - "8084:8084"
+
+    environment:
+      DB_URL: jdbc:postgresql://notification-db:5432/notification_db
+      DB_USERNAME: ${NOTIFICATION_DB_USERNAME:-notification}
+      DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD}
+
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+
+    depends_on:
+      notification-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://localhost:8084/actuator/health/readiness" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
 
   kafka:
     image: apache/kafka:4.1.0
@@ -176,4 +240,5 @@ volumes:
   auth-db-data:
   payment-db-data:
   fraud-db-data:
+  notification-db-data:
   kafka-data:

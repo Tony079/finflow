@@ -102,7 +102,7 @@ sequenceDiagram
     participant OutboxRepo as OutboxEventRepository.java
     participant PayDB as PostgreSQL (payment_db:5433)
     participant OutboxPub as OutboxPublisher.java (@Scheduled)
-    participant Rabbit as RabbitMQ (finflow.payment.exchange)
+    participant Kafka as Kafka (payment-events)
 
     User->>Form: Enters amount, currency, clicks "Submit Payment"
     Form->>Form: Generate crypto.randomUUID() as idempotencyKey
@@ -139,10 +139,10 @@ sequenceDiagram
     Form->>Form: saveTrackedPayment(userId, payment) -> updates sessionStorage
     Form->>User: Navigate to /payments/{paymentId}
 
-    Note over OutboxPub,Rabbit: Asynchronous Outbox Relay (Every 5,000ms)
+    Note over OutboxPub,Kafka: Asynchronous Outbox Relay (Every 5,000ms)
     OutboxPub->>PayDB: SELECT * FROM outbox_event WHERE status = 'PENDING' ORDER BY created_at ASC LIMIT 100
-    OutboxPub->>Rabbit: rabbitTemplate.convertAndSend("finflow.payment.exchange", "payment.created", payload)
-    Rabbit-->>OutboxPub: Publisher Confirm ACK
+    OutboxPub->>Kafka: kafkaTemplate.send("payment-events", paymentId, payload)
+    Kafka-->>OutboxPub: Broker acknowledgement (acks=all)
     OutboxPub->>PayDB: UPDATE outbox_event SET status = 'PUBLISHED', published_at = now WHERE id = ?
 ```
 
@@ -158,7 +158,7 @@ sequenceDiagram
 | **Request Body** | `{"amount": 1500.00, "currency": "USD", "description": "Invoice 104"}` | [CreatePaymentRequest.java:1-8](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/dto/request/CreatePaymentRequest.java#L1-L8) |
 | **Response Status** | `200 OK` | [PaymentController.java:22](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/controller/PaymentController.java#L22) |
 | **Response Body** | `{"paymentId": "<UUID>", "userId": "<UUID>", "amount": 1500.00, "currency": "USD", "status": "PENDING", "description": "...", "createdAt": "...", "updatedAt": "..."}` | [PaymentResponse.java:1-12](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/dto/response/PaymentResponse.java#L1-L12) |
-| **Validation Rules** | `@NotNull @DecimalMin("0.01")` on amount; `@NotBlank @Pattern(regexp = "^[A-Za-z]{3}$")` on currency; `@Size(max = 255)` on description. | [CreatePaymentRequest.java:11-20](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/dto/request/CreatePaymentRequest.java#L11-L20) |
+| **Validation Rules** | `@NotNull @DecimalMin("0.01")` on amount; `@NotNull @Pattern(regexp = "[A-Za-z]{3}")` on currency; `@Size(max = 255)` on description. | [CreatePaymentRequest.java:11-20](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/dto/request/CreatePaymentRequest.java#L11-L20) |
 | **Database Constraints** | Unique index on `(user_id, idempotency_key)`: constraint `uk_payment_user_idempotency_key`. | [001-create-payment-table.xml:53-56](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/resources/db/changelog/001-create-payment-table.xml#L53-L56) |
 | **Concurrency Guard** | Catches `DataIntegrityViolationException` and falls back to `findByUserIdAndIdempotencyKey`. | [PaymentService.java:66-76](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/service/PaymentService.java#L66-L76) |
 
@@ -250,11 +250,12 @@ sequenceDiagram
 
 ## 6. Internal Service-to-Service Asynchronous Calls
 
-Unlike the synchronous HTTP flows described above, downstream processing between `Payment Service` and `Fraud Service` does **not** use HTTP or REST. It communicates asynchronously via AMQP over RabbitMQ:
+Unlike the synchronous HTTP flows described above, `Payment Service` does **not** call downstream services over HTTP or REST. It publishes to the Kafka topic `payment-events` (3 partitions), and each consumer reads every event in its own group:
 
-| Producer | Consumer | Protocol | Exchange | Routing Key | Queue | Serialization |
-|---|---|---|---|---|---|---|
-| `Payment Service` ([OutboxPublisher.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/messaging/OutboxPublisher.java)) | `Fraud Service` ([PaymentCreatedListener.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/messaging/PaymentCreatedListener.java)) | AMQP 0-9-1 | `finflow.payment.exchange` (Direct) | `payment.created` | `fraud.payment.created.queue` | JSON string via Jackson `ObjectMapper` |
+| Producer | Consumer | Consumer Group | Record Key | Dead Letter Topic | Serialization |
+|---|---|---|---|---|---|
+| `Payment Service` ([OutboxPublisher.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/messaging/OutboxPublisher.java)) | `Fraud Service` ([PaymentCreatedListener.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/messaging/PaymentCreatedListener.java)) | `fraud-service-group` | `paymentId` | `payment-events.fraud-service.DLT` | JSON string via Jackson `ObjectMapper` |
+| `Payment Service` ([OutboxPublisher.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/messaging/OutboxPublisher.java)) | `Notification Service` ([PaymentEventConsumer.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/notification-service/src/main/java/com/finflow/notification/consumer/PaymentEventConsumer.java)) | `notification-service-group` | `paymentId` | `payment-events.notification-service.DLT` | JSON string via Jackson `ObjectMapper` |
 
 Detailed message payload:
 ```json
@@ -264,7 +265,7 @@ Detailed message payload:
   "userId": "d290f1ee-6c54-4b01-90e6-d701748f0851",
   "amount": 1500.00,
   "currency": "USD",
-  "createdAt": "2026-10-11T12:00:00"
+  "occurredAt": "2026-10-11T12:00:00"
 }
 ```
 *Defined in [PaymentCreatedEvent.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/payment-service/src/main/java/com/finflow/payment/event/PaymentCreatedEvent.java) and [PaymentCreatedEvent.java](file:///Users/tataji/Projects/FinFlow/FinFlow/services/fraud-service/src/main/java/com/finflow/fraud/messaging/PaymentCreatedEvent.java).*

@@ -104,6 +104,60 @@ describe('Payments Feature Tests', () => {
     expect(await screen.findByText(/Payment Created Successfully/i)).toBeInTheDocument()
   })
 
+  it.each(['123', '$$$', ' A '])('rejects currency "%s" before calling the API', async (currency) => {
+    setMockAuthSession()
+    const user = userEvent.setup()
+    const createPaymentSpy = vi.spyOn(paymentsApi, 'createPayment')
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <CreatePaymentPage />
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    // The dropdown only offers valid codes, so add an invalid option to it.
+    const currencySelect = screen.getByRole('combobox')
+    currencySelect.append(new Option('Invalid', currency))
+    await user.selectOptions(currencySelect, 'Invalid')
+
+    await user.click(screen.getByRole('button', { name: /Submit Payment/i }))
+
+    expect(await screen.findByText('Currency must be exactly 3 letters')).toBeInTheDocument()
+    expect(createPaymentSpy).not.toHaveBeenCalled()
+  })
+
+  it('creates an INR payment chosen from the currency dropdown', async () => {
+    setMockAuthSession()
+    const user = userEvent.setup()
+    const createPaymentSpy = vi.spyOn(paymentsApi, 'createPayment').mockResolvedValueOnce({
+      paymentId: 'c83f3e1a-1111-2222-3333-444455556666',
+      userId: '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d',
+      amount: 150.0,
+      currency: 'INR',
+      status: 'PENDING',
+      description: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: null,
+    })
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <CreatePaymentPage />
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    await user.selectOptions(screen.getByRole('combobox'), 'INR (₹)')
+    await user.click(screen.getByRole('button', { name: /Submit Payment/i }))
+
+    expect(await screen.findByText(/Payment Created Successfully/i)).toBeInTheDocument()
+    expect(createPaymentSpy.mock.calls[0][0].request.currency).toBe('INR')
+    expect(screen.getAllByText(/₹150\.00/).length).toBeGreaterThan(0)
+  })
+
   it('3. renders empty state when no payments have been processed', () => {
     setMockAuthSession()
 

@@ -132,7 +132,7 @@ export const DashboardPage: React.FC = () => {
           </div>
           <div className="mt-3">
             <span className="text-2xl font-bold text-slate-900 tracking-tight">{pendingCount}</span>
-            <p className="text-xs text-amber-600 font-medium mt-1">Awaiting RabbitMQ / Outbox</p>
+            <p className="text-xs text-amber-600 font-medium mt-1">Awaiting Kafka / Outbox</p>
           </div>
         </Card>
 

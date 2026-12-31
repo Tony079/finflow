@@ -78,8 +78,8 @@ All browser requests route through the **Spring Cloud API Gateway (`:8080`)**:
    - *Status*: `LoginResponse` returns a `refreshToken` and `RefreshTokenRequest` DTO exists, but `AuthController.java` exposes neither `/refresh` nor `/logout`.
    - *Frontend Handling*: The client clears in-memory and transient session tokens on sign-out and automatically redirects on 401 token expiration (15-minute standard lifecycle) without creating redirect loops.
 3. **Fraud Service REST Endpoint**:
-   - *Status*: `fraud-service` is an asynchronous event-driven consumer listening to RabbitMQ queue `payment.created`. It has no REST controller and persists directly to `fraud_db`.
-   - *Frontend Handling*: The Payment Details view visualizes the asynchronous pipeline (Outbox &rarr; RabbitMQ &rarr; Inbox deduplication &rarr; Risk scoring) rather than falsifying synchronous data.
+   - *Status*: `fraud-service` is an asynchronous event-driven consumer of the Kafka topic `payment-events`. It has no REST controller and persists directly to `fraud_db`.
+   - *Frontend Handling*: The Payment Details view visualizes the asynchronous pipeline (Outbox &rarr; Kafka &rarr; Inbox deduplication &rarr; Risk scoring) rather than falsifying synchronous data.
 
 ---
 

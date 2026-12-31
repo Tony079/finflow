@@ -138,17 +138,18 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["OutboxPublisher.java:31\n@Scheduled publishPendingEvents()"] --> B["OutboxEventRepository.java\nfindTop100ByStatusOrderByCreatedAtAsc(PENDING)"]
-    B --> C["RabbitTemplate.java\nconvertAndSend(exchange, routingKey, payload, correlationData)"]
-    C --> D["CorrelationData.Confirm\nconfirm.getFuture().get(5, TimeUnit.SECONDS)"]
+    A["OutboxPublisher.java:37\n@Scheduled publishPendingEvents()"] --> B["OutboxEventRepository.java\nfindTop100ByStatusOrderByCreatedAtAsc(PENDING)"]
+    B --> C["KafkaTemplate.java\nsend(topic, paymentId, payload)"]
+    C --> D["Broker acknowledgement\nget(10, TimeUnit.SECONDS)"]
     D --> E["OutboxEvent.java:64\nevent.markPublished(now)"]
-    C -. "AMQP Message" .-> F["PaymentCreatedListener.java:27\n@RabbitListener consume(payload)"]
+    C -. "Kafka record" .-> F["PaymentCreatedListener.java:37\n@KafkaListener consume(payload)"]
     F --> G["ObjectMapper.java\nreadValue(payload, PaymentCreatedEvent.class)"]
-    F --> H["InboxService.java:19\ncreateInboxEvent(eventId, type, aggregate, paymentId)"]
+    F --> S["PaymentScreeningService.java:29\n@Transactional screen(event)"]
+    S --> H["InboxService.java:20\ncreateInboxEvent(eventId, type, aggregate, paymentId)"]
     H --> I["InboxEventRepository.java:41\ninsertIfNotExists(...) [ON CONFLICT DO NOTHING]"]
     I -- "Returned 0" --> J["Duplicate: return false -> Short-circuit"]
     I -- "Returned 1" --> K["InboxService.java:48\nmarkProcessing(eventId)"]
-    K --> L["FraudDetectionService.java:29\nprocess(event)"]
+    K --> L["FraudDetectionService.java:30\nprocess(event)"]
     L --> M["FraudResultRepository.java\nsave(fraudResult)"]
     L --> N["InboxService.java:59\nmarkCompleted(eventId)"]
 ```
@@ -156,14 +157,15 @@ flowchart TD
 ### Trace Table: Asynchronous Event Processing
 | Step | Source Method | Target Method | Parameters | Returns |
 |---|---|---|---|---|
-| 1 | Spring Scheduler | `OutboxPublisher.java:31` `publishPendingEvents()` | None | `void` |
-| 2 | `OutboxPublisher.java:36` | `OutboxEventRepository.java` `findTop100ByStatusOrderByCreatedAtAsc()` | `OutboxStatus.PENDING` | `List<OutboxEvent>` |
-| 3 | `OutboxPublisher.java:48` | `RabbitTemplate.java` `convertAndSend()` | `exchange, routingKey, payload, correlationData` | `void` |
-| 4 | `OutboxPublisher.java:64` | `OutboxEvent.java` `markPublished()` | `LocalDateTime now` | `void` |
-| 5 | Spring Rabbit Container | `PaymentCreatedListener.java:27` `consume()` | `String payload` | `void` |
-| 6 | `PaymentCreatedListener.java:38` | `InboxService.java:19` `createInboxEvent()` | `UUID eventId, String type, String aggregate, UUID paymentId` | `boolean` |
-| 7 | `InboxService.java:27` | `InboxEventRepository.java:41` `insertIfNotExists()` | `UUID id, UUID eventId, ...` | `int` (affected rows) |
-| 8 | `PaymentCreatedListener.java:49` | `InboxService.java:48` `markProcessing()` | `UUID eventId` | `void` |
-| 9 | `PaymentCreatedListener.java:51` | `FraudDetectionService.java:29` `process()` | `PaymentCreatedEvent event` | `void` |
-| 10 | `FraudDetectionService.java:52` | `FraudResultRepository.java` `save()` | `FraudResult fraudResult` | `FraudResult` |
-| 11 | `PaymentCreatedListener.java:53` | `InboxService.java:59` `markCompleted()` | `UUID eventId` | `void` |
+| 1 | Spring Scheduler | `OutboxPublisher.java:37` `publishPendingEvents()` | None | `void` |
+| 2 | `OutboxPublisher.java:41` | `OutboxEventRepository.java` `findTop100ByStatusOrderByCreatedAtAsc()` | `OutboxStatus.PENDING` | `List<OutboxEvent>` |
+| 3 | `OutboxPublisher.java:47` | `KafkaTemplate.java` `send()` | `topic, paymentId, payload` | `CompletableFuture<SendResult>` |
+| 4 | `OutboxPublisher.java:53` | `OutboxEvent.java` `markPublished()` | `LocalDateTime now` | `void` |
+| 5 | Spring Kafka Container | `PaymentCreatedListener.java:37` `consume()` | `byte[] payload` | `void` |
+| 6 | `PaymentCreatedListener.java:48` | `PaymentScreeningService.java:29` `screen()` | `PaymentCreatedEvent event` | `boolean` |
+| 7 | `PaymentScreeningService.java:31` | `InboxService.java:20` `createInboxEvent()` | `UUID eventId, String type, String aggregate, UUID paymentId` | `boolean` |
+| 8 | `InboxService.java:27` | `InboxEventRepository.java:41` `insertIfNotExists()` | `UUID id, UUID eventId, ...` | `int` (affected rows) |
+| 9 | `PaymentScreeningService.java:42` | `InboxService.java:48` `markProcessing()` | `UUID eventId` | `void` |
+| 10 | `PaymentScreeningService.java:44` | `FraudDetectionService.java:30` `process()` | `PaymentCreatedEvent event` | `void` |
+| 11 | `FraudDetectionService.java:52` | `FraudResultRepository.java` `save()` | `FraudResult fraudResult` | `FraudResult` |
+| 12 | `PaymentScreeningService.java:46` | `InboxService.java:59` `markCompleted()` | `UUID eventId` | `void` |
